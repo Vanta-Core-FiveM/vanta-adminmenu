@@ -1,1 +1,25 @@
-<script src="index.js"></script>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vanta-adminmenu</title>
+<link rel="stylesheet" href="vanta.css">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body class="v-root">
+    <div class="adm is-hidden" id="adm">
+        <div class="v-panel adm__window">
+            <aside class="adm__side">
+                <div class="adm__brand"><span id="brandIcon"></span><div><strong>Admin</strong><small id="rank"></small></div></div>
+                <nav class="adm__nav" id="nav"></nav>
+                <button type="button" class="adm__close" data-close>Close</button>
+            </aside>
+            <main class="adm__main" id="main"></main>
+        </div>
+    </div>
+    <div class="toast is-hidden" id="toast"></div>
+    <textarea id="clip" style="position:fixed;left:-9999px;top:0" aria-hidden="true"></textarea>
+    <script src="app.js"></script>
+</body>
+</html>

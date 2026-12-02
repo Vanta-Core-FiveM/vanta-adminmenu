@@ -1,290 +1,140 @@
-local IsNoClipping      = false
-local PlayerPed         = nil
-local NoClipEntity      = nil
-local Camera            = nil
-local NoClipAlpha       = nil
-local PlayerIsInVehicle = false
-local ResourceName      = GetCurrentResourceName()
+-- Noclip (from qb-adminmenu, tidied). Turned on and off only by the server's 'vanta-adminmenu:client:Set'.
+-- W/S/A/D move, Q/E up and down, mouse wheel changes speed, Shift / Alt faster, Ctrl slower.
 
-local MinY, MaxY        = -89.0, 89.0
+local active = false
+local ped, entity, cam = nil, nil, nil
+local inVehicle = false
+local speed = 1.0
+local MAX_SPEED = 16.0
+local FIRST_PERSON = true -- on foot: first person camera
 
---[[
-        Configurable values are commented.
-]]
+local KEYS = {
+    forward = 32, back = 33, left = 34, right = 35, up = 44, down = 46,
+    slower = 14, faster = 15, reset = 348, slowMod = 36, fastMod = 21, fasterMod = 19,
+}
 
--- Perspective values
-local PedFirstPersonNoClip  = true  -- No Clip in first person when not in a vehicle
-local VehFirstPersonNoClip  = false -- No Clip in first person when in a vehicle
-local ESCEnable             = false -- Access Map during NoClip
+local function pressed(group, control) return IsControlPressed(group, control) or IsDisabledControlPressed(group, control) end
 
--- Speed settings
-local Speed                 = 1    -- Default: 1
-local MaxSpeed              = 16.0 -- Default: 16.0
-
--- Key bindings
-local MOVE_FORWARDS         = 32  -- Default: W
-local MOVE_BACKWARDS        = 33  -- Default: S
-local MOVE_LEFT             = 34  -- Default: A
-local MOVE_RIGHT            = 35  -- Default: D
-local MOVE_UP               = 44  -- Default: Q
-local MOVE_DOWN             = 46  -- Default: E
-
-local SPEED_DECREASE        = 14  -- Default: Mouse wheel down
-local SPEED_INCREASE        = 15  -- Default: Mouse wheel up
-local SPEED_RESET           = 348 -- Default: Mouse wheel click
-local SPEED_SLOW_MODIFIER   = 36  -- Default: Left Control
-local SPEED_FAST_MODIFIER   = 21  -- Default: Left Shift
-local SPEED_FASTER_MODIFIER = 19  -- Default: Left Alt
-
-
-local DisabledControls = function()
-    HudWeaponWheelIgnoreSelection()
-    DisableAllControlActions(0)
-    DisableAllControlActions(1)
-    DisableAllControlActions(2)
-    EnableControlAction(0, 220, true)
-    EnableControlAction(0, 221, true)
-    EnableControlAction(0, 245, true)
-    if ESCEnable then
-        EnableControlAction(0, 200, true)
-    end
-end
-
-local IsControlAlwaysPressed = function(inputGroup, control)
-    return IsControlPressed(inputGroup, control) or IsDisabledControlPressed(inputGroup, control)
-end
-
-local IsPedDrivingVehicle = function(ped, veh)
-    return ped == GetPedInVehicleSeat(veh, -1)
-end
-
-local SetupCam = function()
-    local entityRot = GetEntityRotation(NoClipEntity)
-    Camera = CreateCameraWithParams('DEFAULT_SCRIPTED_CAMERA', GetEntityCoords(NoClipEntity), vector3(0.0, 0.0, entityRot.z), 75.0)
-    SetCamActive(Camera, true)
+local function setupCam()
+    local rot = GetEntityRotation(entity)
+    cam = CreateCameraWithParams('DEFAULT_SCRIPTED_CAMERA', GetEntityCoords(entity), vector3(0.0, 0.0, rot.z), 75.0)
+    SetCamActive(cam, true)
     RenderScriptCams(true, true, 1000, false, false)
-
-    if PlayerIsInVehicle == 1 then
-        AttachCamToEntity(Camera, NoClipEntity, 0.0, VehFirstPersonNoClip == true and 0.5 or -4.5, VehFirstPersonNoClip == true and 1.0 or 2.0, true)
+    if inVehicle then
+        AttachCamToEntity(cam, entity, 0.0, -4.5, 2.0, true)
     else
-        AttachCamToEntity(Camera, NoClipEntity, 0.0, PedFirstPersonNoClip == true and 0.0 or -2.0, PedFirstPersonNoClip == true and 1.0 or 0.5, true)
+        AttachCamToEntity(cam, entity, 0.0, FIRST_PERSON and 0.0 or -2.0, FIRST_PERSON and 1.0 or 0.5, true)
     end
 end
 
-local DestroyCamera = function()
+local function destroyCam()
     SetGameplayCamRelativeHeading(0)
     RenderScriptCams(false, true, 1000, true, true)
-    DetachEntity(NoClipEntity, true, true)
-    SetCamActive(Camera, false)
-    DestroyCam(Camera, true)
-end
-
-local GetGroundCoords = function(coords)
-    local rayCast           = StartShapeTestRay(coords.x, coords.y, coords.z, coords.x, coords.y, -10000.0, 1, 0)
-    local _, hit, hitCoords = GetShapeTestResult(rayCast)
-    return (hit == 1 and hitCoords) or coords
-end
-
-local CheckInputRotation = function()
-    local rightAxisX = GetControlNormal(0, 220)
-    local rightAxisY = GetControlNormal(0, 221)
-
-    local rotation = GetCamRot(Camera, 2)
-
-    local yValue = rightAxisY * -5
-    local newX
-    local newZ = rotation.z + (rightAxisX * -10)
-    if (rotation.x + yValue > MinY) and (rotation.x + yValue < MaxY) then
-        newX = rotation.x + yValue
+    if cam then
+        SetCamActive(cam, false)
+        DestroyCam(cam, true)
     end
-    if newX ~= nil and newZ ~= nil then
-        SetCamRot(Camera, vector3(newX, rotation.y, newZ), 2)
-    end
-
-    SetEntityHeading(NoClipEntity, math.max(0, (rotation.z % 360)))
+    cam = nil
 end
 
-RunNoClipThread = function()
-    Citizen.CreateThread(function()
-        while IsNoClipping do
-            Citizen.Wait(0)
-            CheckInputRotation()
-            DisabledControls()
+local function groundBelow(c)
+    local ray = StartShapeTestRay(c.x, c.y, c.z, c.x, c.y, -10000.0, 1, 0)
+    local _, hit, at = GetShapeTestResult(ray)
+    return (hit == 1 and at) or c
+end
 
-            if IsControlAlwaysPressed(2, SPEED_DECREASE) then
-                Speed = Speed - 0.5
-                if Speed < 0.5 then
-                    Speed = 0.5
-                end
-            elseif IsControlAlwaysPressed(2, SPEED_INCREASE) then
-                Speed = Speed + 0.5
-                if Speed > MaxSpeed then
-                    Speed = MaxSpeed
-                end
-            elseif IsDisabledControlJustReleased(0, SPEED_RESET) then
-                Speed = 1
-            end
+local function rotate()
+    local rot = GetCamRot(cam, 2)
+    local x = rot.x + GetControlNormal(0, 221) * -5.0
+    local z = rot.z + GetControlNormal(0, 220) * -10.0
+    if x > -89.0 and x < 89.0 then SetCamRot(cam, vector3(x, rot.y, z), 2) end
+    SetEntityHeading(entity, math.max(0, z % 360))
+end
 
-            local multi = 1.0
-            if IsControlAlwaysPressed(0, SPEED_FAST_MODIFIER) then
-                multi = 2
-            elseif IsControlAlwaysPressed(0, SPEED_FASTER_MODIFIER) then
-                multi = 4
-            elseif IsControlAlwaysPressed(0, SPEED_SLOW_MODIFIER) then
-                multi = 0.25
-            end
+local function move(x, y, z)
+    SetEntityCoordsNoOffset(entity, GetOffsetFromEntityInWorldCoords(entity, x, y, z))
+end
 
-            if IsControlAlwaysPressed(0, MOVE_FORWARDS) then
-                local pitch = GetCamRot(Camera, 0)
+local function restore()
+    if not entity then return end
+    FreezeEntityPosition(entity, false)
+    SetEntityCollision(entity, true, true)
+    if not (Admin.state and Admin.state.invisible) then SetEntityVisible(entity, true, false) end
+    ResetEntityAlpha(entity)
+    ResetEntityAlpha(ped)
+    SetEveryoneIgnorePlayer(PlayerId(), false)
+    SetPoliceIgnorePlayer(PlayerId(), false)
+    if not (Admin.state and Admin.state.godmode) then SetEntityInvincible(entity, false) end
+end
 
-                if pitch.x >= 0 then
-                    SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.0, 0.5 * (Speed * multi), (pitch.x * ((Speed / 2) * multi)) / 89))
-                else
-                    SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.0, 0.5 * (Speed * multi), -1 * ((math.abs(pitch.x) * ((Speed / 2) * multi)) / 89)))
-                end
-            elseif IsControlAlwaysPressed(0, MOVE_BACKWARDS) then
-                local pitch = GetCamRot(Camera, 2)
+local function run()
+    CreateThread(function()
+        while active do
+            Wait(0)
+            rotate()
+            HudWeaponWheelIgnoreSelection()
+            DisableAllControlActions(0)
+            EnableControlAction(0, 220, true)
+            EnableControlAction(0, 221, true)
+            EnableControlAction(0, 245, true) -- chat
 
-                if pitch.x >= 0 then
-                    SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.0, -0.5 * (Speed * multi), -1 * (pitch.x * ((Speed / 2) * multi)) / 89))
-                else
-                    SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.0, -0.5 * (Speed * multi), ((math.abs(pitch.x) * ((Speed / 2) * multi)) / 89)))
-                end
-            end
+            if pressed(2, KEYS.slower) then speed = math.max(0.5, speed - 0.5)
+            elseif pressed(2, KEYS.faster) then speed = math.min(MAX_SPEED, speed + 0.5)
+            elseif IsDisabledControlJustReleased(0, KEYS.reset) then speed = 1.0 end
 
-            if IsControlAlwaysPressed(0, MOVE_LEFT) then
-                SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, -0.5 * (Speed * multi), 0.0, 0.0))
-            elseif IsControlAlwaysPressed(0, MOVE_RIGHT) then
-                SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.5 * (Speed * multi), 0.0, 0.0))
-            end
+            local m = speed
+            if pressed(0, KEYS.fastMod) then m = m * 2 elseif pressed(0, KEYS.fasterMod) then m = m * 4 elseif pressed(0, KEYS.slowMod) then m = m * 0.25 end
 
-            if IsControlAlwaysPressed(0, MOVE_UP) then
-                SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.0, 0.0, 0.5 * (Speed * multi)))
-            elseif IsControlAlwaysPressed(0, MOVE_DOWN) then
-                SetEntityCoordsNoOffset(NoClipEntity, GetOffsetFromEntityInWorldCoords(NoClipEntity, 0.0, 0.0, -0.5 * (Speed * multi)))
-            end
+            local pitch = GetCamRot(cam, 2).x
+            if pressed(0, KEYS.forward) then move(0.0, 0.5 * m, pitch * (m / 2) / 89)
+            elseif pressed(0, KEYS.back) then move(0.0, -0.5 * m, -pitch * (m / 2) / 89) end
+            if pressed(0, KEYS.left) then move(-0.5 * m, 0.0, 0.0)
+            elseif pressed(0, KEYS.right) then move(0.5 * m, 0.0, 0.0) end
+            if pressed(0, KEYS.up) then move(0.0, 0.0, 0.5 * m)
+            elseif pressed(0, KEYS.down) then move(0.0, 0.0, -0.5 * m) end
 
-            local coords = GetEntityCoords(NoClipEntity)
-
-            RequestCollisionAtCoord(coords.x, coords.y, coords.z)
-
-            FreezeEntityPosition(NoClipEntity, true)
-            SetEntityCollision(NoClipEntity, false, false)
-            SetEntityVisible(NoClipEntity, false, false)
-            SetEntityInvincible(NoClipEntity, true)
+            local c = GetEntityCoords(entity)
+            RequestCollisionAtCoord(c.x, c.y, c.z)
+            FreezeEntityPosition(entity, true)
+            SetEntityCollision(entity, false, false)
+            SetEntityVisible(entity, false, false)
+            SetEntityInvincible(entity, true)
             SetLocalPlayerVisibleLocally(true)
-            SetEntityAlpha(NoClipEntity, NoClipAlpha, false)
-            if PlayerIsInVehicle == 1 then
-                SetEntityAlpha(PlayerPed, NoClipAlpha, false)
-            end
-            SetEveryoneIgnorePlayer(PlayerPed, true)
-            SetPoliceIgnorePlayer(PlayerPed, true)
+            SetEntityAlpha(entity, 51, false)
+            SetEveryoneIgnorePlayer(PlayerId(), true)
+            SetPoliceIgnorePlayer(PlayerId(), true)
         end
-        StopNoClip()
     end)
 end
 
-StopNoClip = function()
-    FreezeEntityPosition(NoClipEntity, false)
-    SetEntityCollision(NoClipEntity, true, true)
-    SetEntityVisible(NoClipEntity, true, false)
-    SetLocalPlayerVisibleLocally(true)
-    ResetEntityAlpha(NoClipEntity)
-    ResetEntityAlpha(PlayerPed)
-    SetEveryoneIgnorePlayer(PlayerPed, false)
-    SetPoliceIgnorePlayer(PlayerPed, false)
-    ResetEntityAlpha(NoClipEntity)
-    SetPoliceIgnorePlayer(PlayerPed, true)
-
-    if GetVehiclePedIsIn(PlayerPed, false) ~= 0 then
-        while (not IsVehicleOnAllWheels(NoClipEntity)) and not IsNoClipping do
-            Wait(0)
-        end
-        while not IsNoClipping do
-            Wait(0)
-            if IsVehicleOnAllWheels(NoClipEntity) then
-                return SetEntityInvincible(NoClipEntity, false)
-            end
-        end
+function SetNoClip(on)
+    on = on == true
+    if on == active then return end
+    active = on
+    if on then
+        ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+        inVehicle = veh ~= 0 and GetPedInVehicleSeat(veh, -1) == ped
+        entity = inVehicle and veh or ped
+        if inVehicle then SetVehicleEngineOn(entity, false, true, true) end
+        FreezeEntityPosition(entity, true)
+        if not inVehicle then ClearPedTasksImmediately(ped) end
+        setupCam()
+        run()
     else
-        if (IsPedFalling(NoClipEntity) and math.abs(1 - GetEntityHeightAboveGround(NoClipEntity)) > 1.00) then
-            while (IsPedStopped(NoClipEntity) or not IsPedFalling(NoClipEntity)) and not IsNoClipping do
-                Wait(0)
-            end
-        end
-        while not IsNoClipping do
-            Wait(0)
-            if (not IsPedFalling(NoClipEntity)) and (not IsPedRagdoll(NoClipEntity)) then
-                return SetEntityInvincible(NoClipEntity, false)
-            end
-        end
+        local g = groundBelow(GetEntityCoords(entity))
+        SetEntityCoords(entity, g.x, g.y, g.z, false, false, false, false)
+        Wait(50)
+        destroyCam()
+        restore()
+        if inVehicle then SetVehicleEngineOn(entity, true, true, false) end
     end
+    SetUserRadioControlEnabled(not on)
 end
 
-ToggleNoClip = function(state)
-    IsNoClipping      = state or not IsNoClipping
-    PlayerPed         = PlayerPedId()
-    PlayerIsInVehicle = IsPedInAnyVehicle(PlayerPed, false)
-    if PlayerIsInVehicle ~= 0 and IsPedDrivingVehicle(PlayerPed, GetVehiclePedIsIn(PlayerPed, false)) then
-        NoClipEntity = GetVehiclePedIsIn(PlayerPed, false)
-        SetVehicleEngineOn(NoClipEntity, not IsNoClipping, true, IsNoClipping)
-        NoClipAlpha = PedFirstPersonNoClip == true and 0 or 51
-    else
-        NoClipEntity = PlayerPed
-        NoClipAlpha = VehFirstPersonNoClip == true and 0 or 51
-    end
-
-    if IsNoClipping then
-        FreezeEntityPosition(PlayerPed)
-        SetupCam()
-        PlaySoundFromEntity(-1, 'SELECT', PlayerPed, 'HUD_LIQUOR_STORE_SOUNDSET', 0, 0)
-
-        if not PlayerIsInVehicle then
-            ClearPedTasksImmediately(PlayerPed)
-            if PedFirstPersonNoClip then
-                Citizen.Wait(1000) -- Wait for the cinematic effect of the camera transitioning into first person
-            end
-        else
-            if VehFirstPersonNoClip then
-                Citizen.Wait(1000) -- Wait for the cinematic effect of the camera transitioning into first person
-            end
-        end
-    else
-        local groundCoords = GetGroundCoords(GetEntityCoords(NoClipEntity))
-        SetEntityCoords(NoClipEntity, groundCoords.x, groundCoords.y, groundCoords.z)
-        Citizen.Wait(50)
-        DestroyCamera()
-        PlaySoundFromEntity(-1, 'CANCEL', PlayerPed, 'HUD_LIQUOR_STORE_SOUNDSET', 0, 0)
-    end
-
-    QBCore.Functions.Notify(IsNoClipping and Lang:t('success.noclip_enabled') or Lang:t('success.noclip_disabled'))
-    SetUserRadioControlEnabled(not IsNoClipping)
-
-    if IsNoClipping then
-        RunNoClipThread()
-    end
-end
-
-RegisterNetEvent('qb-admin:client:ToggleNoClip', function()
-    QBCore.Functions.TriggerCallback('qb-admin:isAdmin', function(isAdmin)
-        if not isAdmin then return end
-        ToggleNoClip(not IsNoClipping)
-    end)
-end)
-
-AddEventHandler('onResourceStop', function(resourceName)
-    if resourceName == ResourceName then
-        FreezeEntityPosition(NoClipEntity, false)
-        FreezeEntityPosition(PlayerPed, false)
-        SetEntityCollision(NoClipEntity, true, true)
-        SetEntityVisible(NoClipEntity, true, false)
-        SetLocalPlayerVisibleLocally(true)
-        ResetEntityAlpha(NoClipEntity)
-        ResetEntityAlpha(PlayerPed)
-        SetEveryoneIgnorePlayer(PlayerPed, false)
-        SetPoliceIgnorePlayer(PlayerPed, false)
-        ResetEntityAlpha(NoClipEntity)
-        SetPoliceIgnorePlayer(PlayerPed, true)
-        SetEntityInvincible(NoClipEntity, false)
-    end
+AddEventHandler('onResourceStop', function(resource)
+    if resource ~= GetCurrentResourceName() or not active then return end
+    active = false
+    destroyCam()
+    restore()
 end)
